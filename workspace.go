@@ -172,11 +172,31 @@ func when(ts string) time.Time {
 	return time.Unix(s, us*1000)
 }
 
-func (w *workspace) entry(c conversation, m message) entry {
+// nameBot looks up an app's bot, which users.list leaves out. Without an answer, it goes by its ID.
+func (w *workspace) nameBot(ctx context.Context, id string) string {
+	if _, known := w.names[id]; !known {
+		var found struct {
+			Bot struct {
+				Name string `json:"name"`
+			} `json:"bot"`
+		}
+		if body, err := w.call(ctx, "bots.info", url.Values{"bot": {id}}); err == nil {
+			_ = json.Unmarshal(body, &found)
+		}
+		w.names[id] = cmp.Or(found.Bot.Name, id)
+	}
+	return w.names[id]
+}
+
+func (w *workspace) entry(ctx context.Context, c conversation, m message) entry {
 	e := entry{Channel: c.ID, ChannelName: c.Name, Kind: c.Kind, TS: m.TS, Time: when(m.TS).UTC().Format(time.RFC3339Nano),
 		User: cmp.Or(m.User, m.BotID), Bot: m.BotID != "", Subtype: m.Subtype, Text: plain(m.markup(), w.name),
 		Edited: m.Edited.TS, Replies: m.ReplyCount, Link: m.Permalink}
-	e.Name = cmp.Or(w.names[m.User], m.BotProfile.Name, m.Username, e.User)
+	e.Name = cmp.Or(w.names[m.User], m.BotProfile.Name, m.Username)
+	if e.Name == "" && m.BotID != "" {
+		e.Name = w.nameBot(ctx, m.BotID)
+	}
+	e.Name = cmp.Or(e.Name, e.User)
 	if m.ThreadTS != "" && m.ThreadTS != m.TS {
 		e.Thread = m.ThreadTS
 	}
@@ -227,7 +247,7 @@ func (w *workspace) changed(ctx context.Context, c conversation, since, threads 
 	keep := func(m message) {
 		if !seen[m.TS] && (m.TS >= from || m.Edited.TS >= from) {
 			seen[m.TS] = true
-			out = append(out, w.entry(c, m))
+			out = append(out, w.entry(ctx, c, m))
 		}
 	}
 	for _, m := range top {
@@ -281,7 +301,7 @@ func (w *workspace) search(ctx context.Context, words string, limit int) ([]entr
 			if u, err := url.Parse(m.Permalink); err == nil && m.ThreadTS == "" {
 				m.ThreadTS = u.Query().Get("thread_ts")
 			}
-			out = append(out, w.entry(c, m.message))
+			out = append(out, w.entry(ctx, c, m.message))
 		}
 		if page >= found.Messages.Paging.Pages {
 			break

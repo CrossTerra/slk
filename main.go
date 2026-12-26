@@ -168,7 +168,7 @@ func read(ctx context.Context, w *workspace, where string, o options, out io.Wri
 	}
 	entries := make([]entry, len(found))
 	for i, m := range found {
-		entries[i] = w.entry(c, m)
+		entries[i] = w.entry(ctx, c, m)
 	}
 	return show(entries, o, false, out)
 }
@@ -214,6 +214,12 @@ func export(ctx context.Context, w *workspace, o options, out, problems io.Write
 		entries, err := w.changed(ctx, c, o.since, o.threads)
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		var refused *apiError
+		if errors.As(err, &refused) && refused.code == "channel_not_found" {
+			// Slack goes on listing some old direct messages that it no longer has.
+			fmt.Fprintf(problems, "slk: skipped %s: slack lists it, but says it doesn't exist\n", c.ID)
+			continue
 		}
 		if err != nil {
 			failed++

@@ -129,12 +129,38 @@ func TestExportFindsWhatIsNewAnywhere(t *testing.T) {
 
 func TestExportGoesOnPastAFailureAndSaysSo(t *testing.T) {
 	s := newSlack(t)
-	s.answers["conversations.history C0ENG000"] = `{"ok":false,"error":"channel_not_found"}`
+	s.answers["conversations.history C0ENG000"] = `{"ok":false,"error":"internal_error"}`
 	s.answers["conversations.history D0DANA00"] = fmt.Sprintf(`{"ok":true,"messages":[{"ts":%q,"user":"U0DANA","text":"hi"}]}`, ago(hour))
 	out, problems, err := s.run("export")
-	if len(entries(t, out)) != 1 || !strings.Contains(problems, "C0ENG000: conversations.history: channel_not_found") ||
+	if len(entries(t, out)) != 1 || !strings.Contains(problems, "C0ENG000: conversations.history: internal_error") ||
 		err == nil || err.Error() != "1 of 4 conversations couldn't be read" {
 		t.Fatalf("%v\n%s\n%s", err, problems, out)
+	}
+}
+
+func TestExportSkipsAConversationSlackNoLongerHas(t *testing.T) {
+	s := newSlack(t)
+	s.answers["conversations.history D0DANA00"] = `{"ok":false,"error":"channel_not_found"}`
+	if _, problems, err := s.run("export"); err != nil || !strings.Contains(problems, "skipped D0DANA00") {
+		t.Fatalf("%v\n%s", err, problems)
+	}
+}
+
+func TestBotsHaveNames(t *testing.T) {
+	s := newSlack(t)
+	s.answers["bots.info"] = `{"ok":true,"bot":{"id":"B1","name":"Alerts"}}`
+	s.answers["conversations.history C0ENG000"] = fmt.Sprintf(`{"ok":true,"messages":[{"ts":%q,"bot_id":"B1","text":"a"},{"ts":%q,"bot_id":"B1","text":"b"},
+		{"ts":%q,"bot_id":"B2","text":"c","bot_profile":{"name":"Deploys"}}]}`, ago(hour), ago(2*hour), ago(3*hour))
+	var names []string
+	for _, e := range entries(t, s.must("export")) {
+		names = append(names, e.Name)
+	}
+	if fmt.Sprint(names) != "[Deploys Alerts Alerts]" || strings.Count(strings.Join(s.calls, "\n"), "bots.info") != 1 {
+		t.Fatalf("%v from %v", names, s.calls)
+	}
+	s.answers["bots.info"] = `{"ok":false,"error":"bot_not_found"}`
+	if out := s.must("export"); !strings.Contains(out, `"name":"B1"`) {
+		t.Fatal(out)
 	}
 }
 
