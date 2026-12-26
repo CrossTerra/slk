@@ -38,3 +38,7 @@ SLACK_TOKEN=$(security find-generic-password -s slk -w) slk list
 - **App messages have their text.** Many apps leave a message's text empty and put it in attachments or blocks. slk includes it.
 
 `export` finds new replies to threads that started in the last two weeks. `--threads 30d` looks back further. It doesn't report deleted messages.
+
+## License
+
+[MIT](LICENSE)
