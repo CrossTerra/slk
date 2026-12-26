@@ -16,9 +16,15 @@ Add `--json` for one JSON object per line, and use `jq` for the rest.
 
 ## Set up
 
-Build it with `go build -o ~/.local/bin/slk .`
+Install it with `go install github.com/CrossTerra/slk@latest`, or build it with `go build -o ~/.local/bin/slk .`
 
-It needs a Slack **user** token (`xoxp-`) in `SLACK_TOKEN`. In a Slack app, under *OAuth & Permissions*, give the user token only these scopes:
+It needs a Slack **user** token (`xoxp-`) in `SLACK_TOKEN`:
+
+1. [Create the app](https://api.slack.com/apps?new_app=1&manifest_json=%7B%22display_information%22%3A%7B%22name%22%3A%22slk%22%2C%22description%22%3A%22Reads%20Slack%20from%20the%20command%20line%22%7D%2C%22oauth_config%22%3A%7B%22scopes%22%3A%7B%22user%22%3A%5B%22channels%3Ahistory%22%2C%22groups%3Ahistory%22%2C%22im%3Ahistory%22%2C%22mpim%3Ahistory%22%2C%22channels%3Aread%22%2C%22groups%3Aread%22%2C%22im%3Aread%22%2C%22mpim%3Aread%22%2C%22users%3Aread%22%2C%22search%3Aread%22%5D%7D%7D%7D) in your workspace. The link fills in its name and read-only permissions.
+2. Install it to the workspace. An admin may have to approve it.
+3. Copy the user token, under *OAuth & Permissions*.
+
+The app gets only these scopes. Slack lists two of them under "Read and send DMs", but they can't send anything:
 
 `channels:history` `groups:history` `im:history` `mpim:history` `channels:read` `groups:read` `im:read` `mpim:read` `users:read` `search:read`
 
