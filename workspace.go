@@ -163,6 +163,28 @@ func (w *workspace) find(where string) (conversation, string, error) {
 	return conversation{}, "", fmt.Errorf("you aren't in %s: slk list shows where you are", where)
 }
 
+var (
+	sendLink = regexp.MustCompile(`^https://[\w.-]+\.slack\.com/archives/[A-Z0-9]+(/p\d{16})?/?$`)
+	tsForm   = regexp.MustCompile(`^\d{10}\.\d{6}$`)
+)
+
+// checkLink refuses a link to another workspace, and one that find would half understand: a reply would then go to the
+// whole channel.
+func (w *workspace) checkLink(where string) error {
+	if !strings.Contains(where, "://") {
+		return nil
+	}
+	if !strings.HasPrefix(where, w.home) {
+		return fmt.Errorf("%s isn't a link to %s", where, w.home)
+	}
+	page, query, _ := strings.Cut(where, "?")
+	values, err := url.ParseQuery(query)
+	if err != nil || !sendLink.MatchString(page) || values.Has("thread_ts") && !tsForm.MatchString(values.Get("thread_ts")) {
+		return fmt.Errorf("%s isn't a whole link to a channel or message", where)
+	}
+	return nil
+}
+
 func stamp(t time.Time) string { return fmt.Sprintf("%d.%06d", t.Unix(), t.Nanosecond()/1000) }
 
 func when(ts string) time.Time {
@@ -234,9 +256,9 @@ func (w *workspace) thread(ctx context.Context, c conversation, root string, sin
 // literal escapes text, so that nothing in it becomes a link or notifies anyone.
 var literal = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 
-// send posts a message, as a reply when thread is set.
+// send posts text that's already literal, as a reply when thread is set.
 func (w *workspace) send(ctx context.Context, c conversation, thread, text string) (entry, error) {
-	params := url.Values{"channel": {c.ID}, "text": {literal.Replace(text)}}
+	params := url.Values{"channel": {c.ID}, "text": {text}}
 	if thread != "" {
 		params.Set("thread_ts", thread)
 	}
@@ -245,11 +267,12 @@ func (w *workspace) send(ctx context.Context, c conversation, thread, text strin
 		return entry{}, err
 	}
 	var sent struct {
+		Channel string  `json:"channel"`
 		TS      string  `json:"ts"`
 		Message message `json:"message"`
 	}
-	if err := json.Unmarshal(body, &sent); err != nil {
-		return entry{}, fmt.Errorf("sent, but slack's answer makes no sense: %w", err)
+	if err := json.Unmarshal(body, &sent); err != nil || sent.TS == "" || sent.Channel != c.ID {
+		return entry{}, fmt.Errorf("slack took the message, but didn't confirm it's in %s: look before you send it again", c.Name)
 	}
 	sent.Message.TS, sent.Message.ThreadTS = sent.TS, thread
 	return w.entry(ctx, c, sent.Message), nil

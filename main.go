@@ -29,6 +29,7 @@ const usage = `slk reads Slack, and sends messages. It can't edit or delete anyt
 
 WHERE is #channel, @person, an ID, or a link to a channel, message or thread.
 Sending to a link to a message replies in its thread. An @name in TEXT notifies nobody.
+Flags for send go before WHERE, so TEXT can start with a dash.
 --since takes an age (12h, 2d, 1w) or a date (2026-12-01).
 --json prints one JSON object per line.
 export also finds new replies to threads up to two weeks old. --threads 30d looks back further.
@@ -60,7 +61,7 @@ func run(ctx context.Context, c *client, args []string, in io.Reader, out, probl
 		return nil
 	}
 	command := args[0]
-	args, o, err := parse(args[1:])
+	args, o, err := parse(args[1:], command == "send")
 	if errors.Is(err, flag.ErrHelp) {
 		fmt.Fprint(out, usage)
 		return nil
@@ -86,6 +87,8 @@ func run(ctx context.Context, c *client, args []string, in io.Reader, out, probl
 		return errors.New("set SLACK_TOKEN to a Slack user token: slk --help lists the scopes it needs")
 	case command == "send" && c.sendToken == "":
 		return errors.New("set SLACK_SEND_TOKEN to a Slack user token with the chat:write scope")
+	case command == "send" && strings.HasPrefix(c.sendToken, "xoxb-"):
+		return errors.New("SLACK_SEND_TOKEN is a bot's token: send needs a user token, to post as you")
 	case command == "api":
 		return api(ctx, c, args[0], args[1:], out)
 	}
@@ -96,7 +99,8 @@ func run(ctx context.Context, c *client, args []string, in io.Reader, out, probl
 	return do(w)
 }
 
-func parse(args []string) (rest []string, o options, err error) {
+// parse takes flags from anywhere, or only from the front when the rest is to be taken as it is.
+func parse(args []string, literal bool) (rest []string, o options, err error) {
 	flags := flag.NewFlagSet("slk", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.BoolVar(&o.json, "json", false, "")
@@ -106,7 +110,8 @@ func parse(args []string) (rest []string, o options, err error) {
 		if err := flags.Parse(args); err != nil {
 			return nil, o, err
 		}
-		if args = flags.Args(); len(args) == 0 {
+		if args = flags.Args(); len(args) == 0 || literal {
+			rest = append(rest, args...)
 			break
 		}
 		rest, args = append(rest, args[0]), args[1:]
@@ -188,9 +193,12 @@ func search(ctx context.Context, w *workspace, words string, o options, out io.W
 	return show(entries, o, true, out)
 }
 
-const longest = 40_000 // Slack cuts off anything longer
+const longest = 4000 // Slack may split anything longer into several messages
 
 func send(ctx context.Context, w *workspace, args []string, in io.Reader, o options, out io.Writer) error {
+	if err := w.checkLink(args[0]); err != nil {
+		return err
+	}
 	c, thread, err := w.find(args[0])
 	if err != nil {
 		return err
@@ -198,25 +206,43 @@ func send(ctx context.Context, w *workspace, args []string, in io.Reader, o opti
 	var text string
 	if len(args) == 2 {
 		text = args[1]
-	} else {
-		all, err := io.ReadAll(in)
-		if err != nil {
-			return err
-		}
-		text = string(all)
+	} else if text, err = readText(ctx, in); err != nil {
+		return err
 	}
-	text = strings.TrimSpace(text)
+	text = literal.Replace(strings.TrimRight(text, "\r\n"))
 	switch {
-	case text == "":
+	case strings.TrimSpace(text) == "":
 		return errors.New("there's nothing to send")
 	case utf8.RuneCountInString(text) > longest:
-		return fmt.Errorf("the message is longer than %d characters", longest)
+		return fmt.Errorf("the message is longer than %d characters, counting &, < and > as Slack does", longest)
 	}
 	sent, err := w.send(ctx, c, thread, text)
 	if err != nil {
 		return err
 	}
-	return show([]entry{sent}, o, true, out)
+	if err := show([]entry{sent}, o, true, out); err != nil {
+		return fmt.Errorf("the message was sent, but: %w", err)
+	}
+	return nil
+}
+
+// readText reads no more than could be sent, and stops waiting when ctx ends.
+func readText(ctx context.Context, in io.Reader) (string, error) {
+	type result struct {
+		text []byte
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		text, err := io.ReadAll(io.LimitReader(in, (longest+1)*utf8.UTFMax))
+		done <- result{text, err}
+	}()
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case r := <-done:
+		return string(r.text), r.err
+	}
 }
 
 func show(entries []entry, o options, everywhere bool, out io.Writer) error {

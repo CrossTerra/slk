@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -232,15 +233,18 @@ func TestSend(t *testing.T) {
 	if !strings.Contains(out, "lee  Dana Scully\n  a <!channel> & b\n  https://acme.slack.com/archives/D0DANA00/p1794132600000200\n") {
 		t.Fatal(out)
 	}
-	s.input = "from a file\nin two lines\n"
+	s.answers["chat.postMessage"] = strings.Replace(s.answers["chat.postMessage"], "D0DANA00", "C0ENG000", 1)
+	s.input = "  from a file\nin two lines\n"
 	s.must("send", "#eng")
-	got := entries(t, s.must("send", "https://acme.slack.com/archives/C0ENG000/p1794120000000500", "--json", "--", "-1 from me"))
+	s.must("send", "#eng", "--json") // text, not a flag, and not a reason to read the input
+	got := entries(t, s.must("send", "--json", "https://acme.slack.com/archives/C0ENG000/p1794120000000500", "-1 from me"))
 	if len(got) != 1 || got[0].Thread != "1794120000.000500" {
 		t.Fatalf("got %+v", got)
 	}
 	want := []url.Values{
 		{"channel": {"D0DANA00"}, "text": {"a &lt;!channel&gt; &amp; b"}},
-		{"channel": {"C0ENG000"}, "text": {"from a file\nin two lines"}},
+		{"channel": {"C0ENG000"}, "text": {"  from a file\nin two lines"}},
+		{"channel": {"C0ENG000"}, "text": {"--json"}},
 		{"channel": {"C0ENG000"}, "text": {"-1 from me"}, "thread_ts": {"1794120000.000500"}},
 	}
 	if !reflect.DeepEqual(s.posted, want) {
@@ -251,14 +255,21 @@ func TestSend(t *testing.T) {
 func TestNothingIsSentByMistake(t *testing.T) {
 	s := newSlack(t)
 	for _, args := range [][]string{{"send"}, {"send", ""}, {"send", "#eng"}, {"send", "#eng", " \n"}, {"send", "#eng", "two", "words"},
-		{"send", "#nowhere", "hi"}, {"send", "#eng", strings.Repeat("é", longest+1)}} {
+		{"send", "#nowhere", "hi"}, {"send", "#eng", strings.Repeat("é", longest+1)}, {"send", "#eng", strings.Repeat("&", longest/5+1)},
+		{"send", "https://other.slack.com/archives/C0ENG000/p1794120000000500", "hi"},
+		{"send", "https://acme.slack.com/archives/C0ENG000/p179412000000050", "hi"},
+		{"send", "https://acme.slack.com/archives/C0ENG000/p1794120000000500x", "hi"},
+		{"send", "https://acme.slack.com/archives/C0ENG000/p1794120000000500?thread_ts=1794120000", "hi"},
+		{"send", "https://acme.slack.com/archives/C0ENG000/p1794120000000500?thread_ts=%zz", "hi"}} {
 		if _, _, err := s.run(args...); err == nil {
 			t.Errorf("slk %.40q succeeded", args)
 		}
 	}
-	s.client.sendToken = ""
-	if _, _, err := s.run("send", "#eng", "hi"); err == nil || !strings.Contains(err.Error(), "SLACK_SEND_TOKEN") {
-		t.Errorf("got %v", err)
+	for _, token := range []string{"", "xoxb-bot"} {
+		s.client.sendToken = token
+		if _, _, err := s.run("send", "#eng", "hi"); err == nil || !strings.Contains(err.Error(), "SLACK_SEND_TOKEN") {
+			t.Errorf("%q: %v", token, err)
+		}
 	}
 	if len(s.posted) != 0 {
 		t.Fatalf("posted %v", s.posted)
@@ -275,12 +286,14 @@ func TestNothingIsSentTwice(t *testing.T) {
 		"slack's failure": {200, `{"ok":false,"error":"internal_error"}`, true},
 		"a gateway":       {502, "", true},
 		"not JSON":        {200, "<html>", true},
+		"a redirect":      {307, "", true},
 	} {
 		s := newSlack(t)
 		s.handle = func(w http.ResponseWriter, r *http.Request) bool {
 			if r.Method != http.MethodPost {
 				return false
 			}
+			w.Header().Set("Location", "/elsewhere")
 			w.WriteHeader(c.status)
 			io.WriteString(w, c.body)
 			return true
@@ -300,10 +313,31 @@ func TestNothingIsSentTwice(t *testing.T) {
 		w.WriteHeader(http.StatusTooManyRequests)
 		return true
 	}
-	s.answers["chat.postMessage"] = `{"ok":true,"ts":"1794132600.000200","message":{"user":"U0LEE","text":"hi"}}`
+	s.answers["chat.postMessage"] = `{"ok":true,"channel":"C0ENG000","ts":"1794132600.000200","message":{"user":"U0LEE","text":"hi"}}`
 	s.must("send", "#eng", "hi")
 	if len(s.posted) != 2 || fmt.Sprint(s.waited) != "[7s]" {
 		t.Fatalf("posted %d times, waited %v", len(s.posted), s.waited)
+	}
+}
+
+func TestAnUnclearReceiptIsNotSuccess(t *testing.T) {
+	for _, answer := range []string{`{"ok":true}`, `{"ok":true,"channel":"C0SECRET","ts":"1794132600.000200"}`} {
+		s := newSlack(t)
+		s.answers["chat.postMessage"] = answer
+		if out, _, err := s.run("send", "#eng", "hi"); err == nil || out != "" || !strings.Contains(err.Error(), "slack took the message") {
+			t.Errorf("%s: %q, %v", answer, out, err)
+		}
+	}
+}
+
+func TestSendStopsWaitingForInput(t *testing.T) {
+	s := newSlack(t)
+	in, writer := io.Pipe()
+	defer writer.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if err := run(ctx, s.client, []string{"send", "#eng"}, in, io.Discard, io.Discard); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("got %v", err)
 	}
 }
 
@@ -341,6 +375,9 @@ func TestTheTokenStaysWithSlack(t *testing.T) {
 	defer other.Close()
 	s := newSlack(t)
 	s.handle = func(w http.ResponseWriter, r *http.Request) bool {
+		if !strings.HasSuffix(r.URL.Path, "/search.messages") {
+			return false
+		}
 		http.Redirect(w, r, other.URL, http.StatusFound)
 		return true
 	}
