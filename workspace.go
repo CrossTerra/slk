@@ -164,7 +164,7 @@ func (w *workspace) find(where string) (conversation, string, error) {
 }
 
 var (
-	sendLink = regexp.MustCompile(`^https://[\w.-]+\.slack\.com/archives/[A-Z0-9]+(/p\d{16})?/?$`)
+	sendPath = regexp.MustCompile(`^/archives/([A-Z0-9]+)(/p\d{16})?/?$`)
 	tsForm   = regexp.MustCompile(`^\d{10}\.\d{6}$`)
 )
 
@@ -174,13 +174,19 @@ func (w *workspace) checkLink(where string) error {
 	if !strings.Contains(where, "://") {
 		return nil
 	}
-	if !strings.HasPrefix(where, w.home) {
+	link, err := url.Parse(where)
+	if err != nil {
+		return err
+	}
+	if home, err := url.Parse(w.home); err != nil || link.Scheme != "https" || !strings.EqualFold(link.Host, home.Host) {
 		return fmt.Errorf("%s isn't a link to %s", where, w.home)
 	}
-	page, query, _ := strings.Cut(where, "?")
-	values, err := url.ParseQuery(query)
-	if err != nil || !sendLink.MatchString(page) || values.Has("thread_ts") && !tsForm.MatchString(values.Get("thread_ts")) {
-		return fmt.Errorf("%s isn't a whole link to a channel or message", where)
+	path := sendPath.FindStringSubmatch(link.Path)
+	query, err := url.ParseQuery(link.RawQuery)
+	threads, channels := query["thread_ts"], query["cid"]
+	if path == nil || err != nil || len(threads) > 1 || len(channels) > 1 ||
+		len(threads) == 1 && !tsForm.MatchString(threads[0]) || len(channels) == 1 && channels[0] != path[1] {
+		return fmt.Errorf("%s isn't a whole link to one channel or message", where)
 	}
 	return nil
 }
@@ -271,10 +277,11 @@ func (w *workspace) send(ctx context.Context, c conversation, thread, text strin
 		TS      string  `json:"ts"`
 		Message message `json:"message"`
 	}
-	if err := json.Unmarshal(body, &sent); err != nil || sent.TS == "" || sent.Channel != c.ID {
+	err = json.Unmarshal(body, &sent)
+	if err != nil || !tsForm.MatchString(sent.TS) || sent.Channel != c.ID || sent.Message.ThreadTS != thread {
 		return entry{}, fmt.Errorf("slack took the message, but didn't confirm it's in %s: look before you send it again", c.Name)
 	}
-	sent.Message.TS, sent.Message.ThreadTS = sent.TS, thread
+	sent.Message.TS = sent.TS
 	return w.entry(ctx, c, sent.Message), nil
 }
 

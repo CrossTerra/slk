@@ -49,7 +49,7 @@ SLACK_TOKEN=$(security find-generic-password -s slk -w) slk list
 
 - **Only `send` writes.** Nothing edits or deletes, and `slk api` refuses methods that aren't reads. Leaving write scopes off `SLACK_TOKEN` is what guarantees that the rest only reads.
 - **It doesn't send twice.** It tries again when Slack says to slow down, because nothing was posted. After any other unclear failure it says the message may have been sent, and leaves it to you.
-- **It sends your words as they are.** An `@name` or `<!channel>` in a message notifies nobody. Slack still formats `*bold*`, `_italic_` and `` `code` ``. A link to a message, as the place to send to, replies in its thread. A message can be up to 4,000 characters, because Slack may split a longer one.
+- **It sends your words as they are.** An `@name` or `<!channel>` in a message notifies nobody. Slack still formats `*bold*`, `_italic_` and `` `code` ``. Line breaks at the end are dropped. A link to a message, as the place to send to, replies in its thread. A message can be up to 4,000 characters, because Slack may split a longer one.
 - **It keeps no state.** Ask for a window with `--since`, and ask again for overlap. Whoever stores the output removes the repeats.
 - **It says what's missing.** `export` carries on past a conversation it can't read, names it on standard error and exits with a failure.
 - **It waits** when Slack asks it to slow down.

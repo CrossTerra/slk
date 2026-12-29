@@ -87,8 +87,8 @@ func run(ctx context.Context, c *client, args []string, in io.Reader, out, probl
 		return errors.New("set SLACK_TOKEN to a Slack user token: slk --help lists the scopes it needs")
 	case command == "send" && c.sendToken == "":
 		return errors.New("set SLACK_SEND_TOKEN to a Slack user token with the chat:write scope")
-	case command == "send" && strings.HasPrefix(c.sendToken, "xoxb-"):
-		return errors.New("SLACK_SEND_TOKEN is a bot's token: send needs a user token, to post as you")
+	case command == "send" && !strings.HasPrefix(strings.TrimPrefix(c.sendToken, "xoxe."), "xoxp-"):
+		return errors.New("SLACK_SEND_TOKEN isn't a user token (xoxp-), which send needs to post as you")
 	case command == "api":
 		return api(ctx, c, args[0], args[1:], out)
 	}
@@ -226,7 +226,7 @@ func send(ctx context.Context, w *workspace, args []string, in io.Reader, o opti
 	return nil
 }
 
-// readText reads no more than could be sent, and stops waiting when ctx ends.
+// readText refuses more than could be sent, and stops waiting when ctx ends.
 func readText(ctx context.Context, in io.Reader) (string, error) {
 	type result struct {
 		text []byte
@@ -234,7 +234,11 @@ func readText(ctx context.Context, in io.Reader) (string, error) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		text, err := io.ReadAll(io.LimitReader(in, (longest+1)*utf8.UTFMax))
+		const most = longest * utf8.UTFMax
+		text, err := io.ReadAll(io.LimitReader(in, most+1))
+		if err == nil && len(text) > most {
+			err = fmt.Errorf("the message is longer than %d characters", longest)
+		}
 		done <- result{text, err}
 	}()
 	select {
