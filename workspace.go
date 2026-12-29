@@ -231,6 +231,30 @@ func (w *workspace) thread(ctx context.Context, c conversation, root string, sin
 	return w.messages(ctx, "conversations.replies", url.Values{"channel": {c.ID}, "ts": {root}, "oldest": {stamp(since)}, "limit": {"200"}})
 }
 
+// literal escapes text, so that nothing in it becomes a link or notifies anyone.
+var literal = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+
+// send posts a message, as a reply when thread is set.
+func (w *workspace) send(ctx context.Context, c conversation, thread, text string) (entry, error) {
+	params := url.Values{"channel": {c.ID}, "text": {literal.Replace(text)}}
+	if thread != "" {
+		params.Set("thread_ts", thread)
+	}
+	body, err := w.post(ctx, params)
+	if err != nil {
+		return entry{}, err
+	}
+	var sent struct {
+		TS      string  `json:"ts"`
+		Message message `json:"message"`
+	}
+	if err := json.Unmarshal(body, &sent); err != nil {
+		return entry{}, fmt.Errorf("sent, but slack's answer makes no sense: %w", err)
+	}
+	sent.Message.TS, sent.Message.ThreadTS = sent.TS, thread
+	return w.entry(ctx, c, sent.Message), nil
+}
+
 // changed is everything written or edited in a conversation since a time. It looks for new replies to any thread that
 // started since threads.
 func (w *workspace) changed(ctx context.Context, c conversation, since, threads time.Time) ([]entry, error) {
