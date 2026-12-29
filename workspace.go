@@ -181,7 +181,7 @@ func (w *workspace) checkLink(where string) error {
 	if home, err := url.Parse(w.home); err != nil || link.Scheme != "https" || !strings.EqualFold(link.Host, home.Host) {
 		return fmt.Errorf("%s isn't a link to %s", where, w.home)
 	}
-	path := sendPath.FindStringSubmatch(link.Path)
+	path := sendPath.FindStringSubmatch(link.EscapedPath()) // as find reads it, so not decoded
 	query, err := url.ParseQuery(link.RawQuery)
 	threads, channels := query["thread_ts"], query["cid"]
 	if path == nil || err != nil || len(threads) > 1 || len(channels) > 1 ||

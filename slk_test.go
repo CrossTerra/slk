@@ -260,6 +260,8 @@ func TestNothingIsSentByMistake(t *testing.T) {
 		{"send", "https://other.slack.com/archives/C0ENG000/p1794120000000500", "hi"},
 		{"send", "https://acme.slack.com/archives/C0ENG000/p179412000000050", "hi"},
 		{"send", "https://acme.slack.com/archives/C0ENG000/p1794120000000500x", "hi"},
+		{"send", "https://acme.slack.com/archives/C0ENG000/%701794120000000500", "hi"},
+		{"send", "https://acme.slack.com/archives/C0ENG000%5A?cid=C0ENG000Z", "hi"},
 		{"send", "https://acme.slack.com/archives/C0ENG000/p1794120000000500?thread_ts=1794120000", "hi"},
 		{"send", "https://acme.slack.com/archives/C0ENG000/p1794120000000500?thread_ts=%zz", "hi"},
 		{"send", "https://acme.slack.com/archives/C0ENG000/p1794120000000500?thread_ts=1794120000.000500&thread_ts=1794120001.000500", "hi"},
