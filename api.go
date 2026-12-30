@@ -10,21 +10,24 @@ import (
 	"net/url"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 )
 
-// client calls Slack's Web API. It only reads.
+// client calls Slack's Web API. Only post writes, and only post uses sendToken.
 type client struct {
-	base  string
-	token string
-	http  *http.Client
-	sleep func(context.Context, time.Duration) error
+	base      string
+	token     string
+	sendToken string
+	http      *http.Client
+	sleep     func(context.Context, time.Duration) error
 }
 
-func newClient(token string) *client {
+func newClient(token, sendToken string) *client {
 	return &client{
-		base:  "https://slack.com/api/",
-		token: token,
+		base:      "https://slack.com/api/",
+		token:     token,
+		sendToken: sendToken,
 		http: &http.Client{
 			Timeout: time.Minute,
 			// The token must not follow a redirect to another host.
@@ -56,13 +59,15 @@ func (e *apiError) Error() string {
 
 const attempts = 8
 
-// call makes one request, waiting out rate limits and brief failures.
+var errLimited = errors.New("slack's rate limit")
+
+// call makes one request that reads, waiting out rate limits and brief failures.
 func (c *client) call(ctx context.Context, method string, params url.Values) (json.RawMessage, error) {
 	if !reads.MatchString(method) {
 		return nil, fmt.Errorf("%s isn't a method that only reads", method)
 	}
 	for attempt := 1; ; attempt++ {
-		body, wait, err := c.once(ctx, method, params)
+		body, wait, err := c.once(ctx, http.MethodGet, method, c.token, params)
 		if err == nil || wait == 0 || attempt == attempts || ctx.Err() != nil {
 			return body, err
 		}
@@ -72,13 +77,42 @@ func (c *client) call(ctx context.Context, method string, params url.Values) (js
 	}
 }
 
+// post sends a message. It tries again only after a rate limit, when Slack has posted nothing. After any other failure
+// the message may be there, and Slack can't be asked to post it only once.
+func (c *client) post(ctx context.Context, params url.Values) (json.RawMessage, error) {
+	for attempt := 1; ; attempt++ {
+		body, wait, err := c.once(ctx, http.MethodPost, "chat.postMessage", c.sendToken, params)
+		var refused *apiError
+		switch {
+		case err == nil:
+			return body, nil
+		case errors.As(err, &refused) && refused.code != "internal_error" && refused.code != "fatal_error":
+			return nil, err
+		case !errors.Is(err, errLimited):
+			return nil, fmt.Errorf("%w: it may have been sent, so look before you send it again", err)
+		case attempt == attempts:
+			return nil, err
+		}
+		if err := c.sleep(ctx, wait); err != nil {
+			return nil, err
+		}
+	}
+}
+
 // once returns how long to wait before trying again, or zero when trying again won't help.
-func (c *client) once(ctx context.Context, method string, params url.Values) (json.RawMessage, time.Duration, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+method+"?"+params.Encode(), nil)
+func (c *client) once(ctx context.Context, verb, method, token string, params url.Values) (json.RawMessage, time.Duration, error) {
+	target, form := c.base+method+"?"+params.Encode(), ""
+	if verb == http.MethodPost {
+		target, form = c.base+method, params.Encode()
+	}
+	request, err := http.NewRequestWithContext(ctx, verb, target, strings.NewReader(form))
 	if err != nil {
 		return nil, 0, err
 	}
-	request.Header.Set("Authorization", "Bearer "+c.token)
+	if verb == http.MethodPost {
+		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
 	response, err := c.http.Do(request)
 	if err != nil {
 		// The error names the URL, whose query can hold search words.
@@ -93,7 +127,7 @@ func (c *client) once(ctx context.Context, method string, params url.Values) (js
 	switch {
 	case response.StatusCode == http.StatusTooManyRequests:
 		seconds, _ := strconv.Atoi(response.Header.Get("Retry-After"))
-		return nil, time.Duration(max(seconds, 1)) * time.Second, fmt.Errorf("%s: slack's rate limit", method)
+		return nil, time.Duration(max(seconds, 1)) * time.Second, fmt.Errorf("%s: %w", method, errLimited)
 	case response.StatusCode != http.StatusOK:
 		wait := time.Duration(0)
 		if response.StatusCode >= 500 {

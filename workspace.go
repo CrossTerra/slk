@@ -163,6 +163,34 @@ func (w *workspace) find(where string) (conversation, string, error) {
 	return conversation{}, "", fmt.Errorf("you aren't in %s: slk list shows where you are", where)
 }
 
+var (
+	sendPath = regexp.MustCompile(`^/archives/([A-Z0-9]+)(/p\d{16})?/?$`)
+	tsForm   = regexp.MustCompile(`^\d{10}\.\d{6}$`)
+)
+
+// checkLink refuses a link to another workspace, and one that find would half understand: a reply would then go to the
+// whole channel.
+func (w *workspace) checkLink(where string) error {
+	if !strings.Contains(where, "://") {
+		return nil
+	}
+	link, err := url.Parse(where)
+	if err != nil {
+		return err
+	}
+	if home, err := url.Parse(w.home); err != nil || link.Scheme != "https" || !strings.EqualFold(link.Host, home.Host) {
+		return fmt.Errorf("%s isn't a link to %s", where, w.home)
+	}
+	path := sendPath.FindStringSubmatch(link.EscapedPath()) // as find reads it, so not decoded
+	query, err := url.ParseQuery(link.RawQuery)
+	threads, channels := query["thread_ts"], query["cid"]
+	if path == nil || err != nil || len(threads) > 1 || len(channels) > 1 ||
+		len(threads) == 1 && !tsForm.MatchString(threads[0]) || len(channels) == 1 && channels[0] != path[1] {
+		return fmt.Errorf("%s isn't a whole link to one channel or message", where)
+	}
+	return nil
+}
+
 func stamp(t time.Time) string { return fmt.Sprintf("%d.%06d", t.Unix(), t.Nanosecond()/1000) }
 
 func when(ts string) time.Time {
@@ -229,6 +257,53 @@ func (w *workspace) history(ctx context.Context, c conversation, since time.Time
 // thread is a message and its replies. Slack includes the first message whatever oldest says.
 func (w *workspace) thread(ctx context.Context, c conversation, root string, since time.Time) ([]message, error) {
 	return w.messages(ctx, "conversations.replies", url.Values{"channel": {c.ID}, "ts": {root}, "oldest": {stamp(since)}, "limit": {"200"}})
+}
+
+// root is the message that started the thread a message is in, or the message itself. A link to a reply doesn't always
+// say which that is, and Slack wants the root to reply to.
+func (w *workspace) root(ctx context.Context, c conversation, ts string) (string, error) {
+	body, err := w.call(ctx, "conversations.replies", url.Values{"channel": {c.ID}, "ts": {ts}, "limit": {"1"}})
+	if err != nil {
+		return "", err
+	}
+	var page struct {
+		Messages []message `json:"messages"`
+	}
+	if err := json.Unmarshal(body, &page); err != nil {
+		return "", err
+	}
+	for _, m := range page.Messages {
+		if m.TS == ts {
+			return cmp.Or(m.ThreadTS, ts), nil
+		}
+	}
+	return "", fmt.Errorf("there's no such message in %s, so nothing was sent", c.Name)
+}
+
+// literal escapes text, so that nothing in it becomes a link or notifies anyone.
+var literal = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+
+// send posts text that's already literal, as a reply when thread is set.
+func (w *workspace) send(ctx context.Context, c conversation, thread, text string) (entry, error) {
+	params := url.Values{"channel": {c.ID}, "text": {text}}
+	if thread != "" {
+		params.Set("thread_ts", thread)
+	}
+	body, err := w.post(ctx, params)
+	if err != nil {
+		return entry{}, err
+	}
+	var sent struct {
+		Channel string  `json:"channel"`
+		TS      string  `json:"ts"`
+		Message message `json:"message"`
+	}
+	err = json.Unmarshal(body, &sent)
+	if err != nil || !tsForm.MatchString(sent.TS) || sent.Channel != c.ID || sent.Message.ThreadTS != thread {
+		return entry{}, fmt.Errorf("slack took the message, but didn't confirm it's in %s: look before you send it again", c.Name)
+	}
+	sent.Message.TS = sent.TS
+	return w.entry(ctx, c, sent.Message), nil
 }
 
 // changed is everything written or edited in a conversation since a time. It looks for new replies to any thread that
