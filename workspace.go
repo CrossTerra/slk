@@ -259,6 +259,27 @@ func (w *workspace) thread(ctx context.Context, c conversation, root string, sin
 	return w.messages(ctx, "conversations.replies", url.Values{"channel": {c.ID}, "ts": {root}, "oldest": {stamp(since)}, "limit": {"200"}})
 }
 
+// root is the message that started the thread a message is in, or the message itself. A link to a reply doesn't always
+// say which that is, and Slack wants the root to reply to.
+func (w *workspace) root(ctx context.Context, c conversation, ts string) (string, error) {
+	body, err := w.call(ctx, "conversations.replies", url.Values{"channel": {c.ID}, "ts": {ts}, "limit": {"1"}})
+	if err != nil {
+		return "", err
+	}
+	var page struct {
+		Messages []message `json:"messages"`
+	}
+	if err := json.Unmarshal(body, &page); err != nil {
+		return "", err
+	}
+	for _, m := range page.Messages {
+		if m.TS == ts {
+			return cmp.Or(m.ThreadTS, ts), nil
+		}
+	}
+	return "", fmt.Errorf("there's no such message in %s, so nothing was sent", c.Name)
+}
+
 // literal escapes text, so that nothing in it becomes a link or notifies anyone.
 var literal = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 

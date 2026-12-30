@@ -216,6 +216,11 @@ func send(ctx context.Context, w *workspace, args []string, in io.Reader, o opti
 	case utf8.RuneCountInString(text) > longest:
 		return fmt.Errorf("the message is longer than %d characters, counting &, < and > as Slack does", longest)
 	}
+	if thread != "" {
+		if thread, err = w.root(ctx, c, thread); err != nil {
+			return err
+		}
+	}
 	sent, err := w.send(ctx, c, thread, text)
 	if err != nil {
 		return err
@@ -234,7 +239,7 @@ func readText(ctx context.Context, in io.Reader) (string, error) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		const most = longest * utf8.UTFMax
+		const most = 2 * longest * utf8.UTFMax // with room for line breaks at the end, which send drops
 		text, err := io.ReadAll(io.LimitReader(in, most+1))
 		if err == nil && len(text) > most {
 			err = fmt.Errorf("the message is longer than %d characters", longest)

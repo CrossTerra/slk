@@ -238,15 +238,21 @@ func TestSend(t *testing.T) {
 	s.must("send", "#eng")
 	s.must("send", "#eng", "--json") // text, not a flag, and not a reason to read the input
 	s.answers["chat.postMessage"] = strings.Replace(s.answers["chat.postMessage"], `"message":{`, `"message":{"thread_ts":"1794120000.000500",`, 1)
+	s.answers["conversations.replies"] = `{"ok":true,"messages":[{"ts":"1794120000.000500"}]}`
 	got := entries(t, s.must("send", "--json", "https://ACME.slack.com/archives/C0ENG000/p1794120000000500", "-1 from me"))
 	if len(got) != 1 || got[0].Thread != "1794120000.000500" {
 		t.Fatalf("got %+v", got)
 	}
+	// A link to a reply that doesn't name its thread, and text that's only too long until its last line break is dropped.
+	s.answers["conversations.replies"] = `{"ok":true,"messages":[{"ts":"1794120009.000500","thread_ts":"1794120000.000500"}]}`
+	s.input = strings.Repeat("🚲", longest) + "\n"
+	s.must("send", "https://acme.slack.com/archives/C0ENG000/p1794120009000500")
 	want := []url.Values{
 		{"channel": {"D0DANA00"}, "text": {"a &lt;!channel&gt; &amp; b"}},
 		{"channel": {"C0ENG000"}, "text": {"  from a file\nin two lines"}},
 		{"channel": {"C0ENG000"}, "text": {"--json"}},
 		{"channel": {"C0ENG000"}, "text": {"-1 from me"}, "thread_ts": {"1794120000.000500"}},
+		{"channel": {"C0ENG000"}, "text": {strings.Repeat("🚲", longest)}, "thread_ts": {"1794120000.000500"}},
 	}
 	if !reflect.DeepEqual(s.posted, want) {
 		t.Fatalf("posted %v", s.posted)
@@ -257,6 +263,7 @@ func TestNothingIsSentByMistake(t *testing.T) {
 	s := newSlack(t)
 	for _, args := range [][]string{{"send"}, {"send", ""}, {"send", "#eng"}, {"send", "#eng", " \n"}, {"send", "#eng", "two", "words"},
 		{"send", "#nowhere", "hi"}, {"send", "#eng", strings.Repeat("é", longest+1)}, {"send", "#eng", strings.Repeat("&", longest/5+1)},
+		{"send", "https://acme.slack.com/archives/C0ENG000/p1794120000000500", "to a message that isn't there"},
 		{"send", "https://other.slack.com/archives/C0ENG000/p1794120000000500", "hi"},
 		{"send", "https://acme.slack.com/archives/C0ENG000/p179412000000050", "hi"},
 		{"send", "https://acme.slack.com/archives/C0ENG000/p1794120000000500x", "hi"},
